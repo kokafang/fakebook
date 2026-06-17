@@ -1,0 +1,9 @@
+node_modules
+dist
+artifacts
+docs
+.superpowers
+.git
+public/audio
+.DS_Store
+*.log
