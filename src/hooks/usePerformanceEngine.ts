@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { chartBeats, chordAtBeat, generateTriggerBeats, noteDurationBeats, secondsPerBeat, totalBeats } from "../lib/chart";
 import { AudioEngine } from "../lib/audioEngine";
-import { headMelodyEventsInRange, isHeadMelodyChorus } from "../lib/headMelody";
+import { headMelodyEventAtBeat, isHeadMelodyChorus } from "../lib/headMelody";
 import { pitchFromHandX } from "../lib/harmony";
 import { clamp, midiToNoteName } from "../lib/music";
 import { downloadRecording, PerformanceRecorder } from "../lib/recorder";
@@ -318,8 +318,21 @@ export function usePerformanceEngine(song: Song, gesture: GestureState, leadInst
         activeHeadNoteEndBeatRef.current = null;
       }
       melodyModeRef.current = "head";
-      lastGestureWasMutedRef.current = true;
-      scheduleHeadMelody(engine, activeRecorder, activeSong, currentBeat, aheadBeat, spb);
+
+      if (activeGesture.isMuted || activeGesture.fingerCount <= 0) {
+        engine.stopMelody();
+        activeHeadNoteEndBeatRef.current = null;
+        lastGestureWasMutedRef.current = true;
+        return;
+      }
+
+      const shouldTriggerImmediately = lastGestureWasMutedRef.current;
+      lastGestureWasMutedRef.current = false;
+      const triggers = generateTriggerBeats(currentBeat, aheadBeat, activeGesture.fingerCount);
+      if (shouldTriggerImmediately) {
+        triggers.unshift(currentBeat);
+      }
+      scheduleHeadMelody(engine, activeRecorder, activeSong, triggers, currentBeat, activeGesture, spb);
       return;
     }
 
@@ -385,8 +398,9 @@ export function usePerformanceEngine(song: Song, gesture: GestureState, leadInst
     engine: AudioEngine,
     activeRecorder: PerformanceRecorder,
     activeSong: Song,
+    triggers: number[],
     currentBeat: number,
-    aheadBeat: number,
+    activeGesture: GestureState,
     spb: number
   ) {
     if (activeHeadNoteEndBeatRef.current !== null && currentBeat >= activeHeadNoteEndBeatRef.current - 0.015) {
@@ -395,21 +409,27 @@ export function usePerformanceEngine(song: Song, gesture: GestureState, leadInst
     }
 
     const startTime = performanceStartRef.current;
-    const events = headMelodyEventsInRange(activeSong, currentBeat, aheadBeat);
 
-    for (const event of events) {
-      const key = `head-${event.beat.toFixed(4)}`;
+    for (const triggerBeat of triggers) {
+      const key = `head-${triggerBeat.toFixed(4)}`;
       if (scheduledMelodyKeysRef.current.has(key)) {
+        continue;
+      }
+
+      const event = headMelodyEventAtBeat(activeSong, triggerBeat);
+      if (!event) {
         continue;
       }
       scheduledMelodyKeysRef.current.add(key);
 
-      const chord = chordAtBeat(activeSong, event.beat);
-      const durationSec = event.durationBeats * spb;
-      const time = startTime + event.beat * spb;
-      const { bar, beat } = chartPosition(activeSong, event.beat);
+      const remainingMelodyBeats = Math.max(0.1, event.endBeat - triggerBeat);
+      const durationBeats = Math.min(remainingMelodyBeats, noteDurationBeats(activeGesture.fingerCount, triggerBeat));
+      const chord = chordAtBeat(activeSong, triggerBeat);
+      const durationSec = durationBeats * spb;
+      const time = startTime + triggerBeat * spb;
+      const { bar, beat } = chartPosition(activeSong, triggerBeat);
       const noteEvent: NoteEvent = {
-        timeSec: event.beat * spb,
+        timeSec: triggerBeat * spb,
         bar,
         beat,
         chordSymbol: chord.symbol,
@@ -421,8 +441,8 @@ export function usePerformanceEngine(song: Song, gesture: GestureState, leadInst
         source: "head-melody"
       };
 
-      activeHeadNoteEndBeatRef.current = Math.max(activeHeadNoteEndBeatRef.current ?? 0, event.beat + event.durationBeats);
-      engine.scheduleMelody(noteEvent.pitch, time, noteEvent.durationSec, noteEvent.velocity, noteEvent.vibratoCents);
+      activeHeadNoteEndBeatRef.current = Math.max(activeHeadNoteEndBeatRef.current ?? 0, triggerBeat + durationBeats);
+      engine.scheduleMelody(noteEvent.pitch, time, noteEvent.durationSec, noteEvent.velocity, noteEvent.vibratoCents, { retriggerSamePitch: true });
       activeRecorder.recordNote(noteEvent);
       setLastNote({
         pitchName: noteEvent.pitchName,

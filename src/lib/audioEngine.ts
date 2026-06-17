@@ -12,6 +12,10 @@ type SampledVoice = StoppableVoice & {
   source?: AudioBufferSourceNode;
 };
 
+interface MelodyScheduleOptions {
+  retriggerSamePitch?: boolean;
+}
+
 const LEAD_INSTRUMENT_GAIN: Partial<Record<LeadInstrumentId, number>> = {
   vibraphone: 1.65,
   pad_1_new_age: 1.55
@@ -126,15 +130,15 @@ export class AudioEngine {
     osc.stop(time + 0.09);
   }
 
-  scheduleMelody(pitch: number, time: number, _durationSec: number, velocity: number, vibratoCents = 0): void {
+  scheduleMelody(pitch: number, time: number, _durationSec: number, velocity: number, vibratoCents = 0, options: MelodyScheduleOptions = {}): void {
     const velocityGain = normalizeVelocity(velocity);
     const leadPlayer = this.leadPlayers.get(this.leadInstrument);
     if (leadPlayer) {
-      this.scheduleSampledMelody(leadPlayer, pitch, time, velocityGain, vibratoCents);
+      this.scheduleSampledMelody(leadPlayer, pitch, time, velocityGain, vibratoCents, options);
       return;
     }
 
-    this.scheduleFallbackMelody(pitch, time, velocityGain, vibratoCents);
+    this.scheduleFallbackMelody(pitch, time, velocityGain, vibratoCents, options);
   }
 
   stopMelody(): void {
@@ -235,12 +239,19 @@ export class AudioEngine {
     }
   }
 
-  private scheduleSampledMelody(player: Player, pitch: number, time: number, velocityGain: number, vibratoCents: number): void {
+  private scheduleSampledMelody(
+    player: Player,
+    pitch: number,
+    time: number,
+    velocityGain: number,
+    vibratoCents: number,
+    options: MelodyScheduleOptions
+  ): void {
     const context = this.requireContext();
     const startTime = Math.max(context.currentTime, time);
     this.setMelodyGain(startTime, velocityGain);
 
-    if (this.activeLeadPitch === pitch && this.activeLeadVoice && this.activeLeadInstrument === this.leadInstrument) {
+    if (!options.retriggerSamePitch && this.activeLeadPitch === pitch && this.activeLeadVoice && this.activeLeadInstrument === this.leadInstrument) {
       this.activeLeadVoice.setVibrato?.(vibratoCents, startTime);
       return;
     }
@@ -277,7 +288,7 @@ export class AudioEngine {
     }) as unknown as SampledVoice | undefined;
 
     if (!node) {
-      this.scheduleFallbackMelody(pitch, startTime, velocityGain, vibratoCents);
+      this.scheduleFallbackMelody(pitch, startTime, velocityGain, vibratoCents, options);
       return;
     }
 
@@ -286,7 +297,13 @@ export class AudioEngine {
     this.activeLeadInstrument = this.leadInstrument;
   }
 
-  private scheduleFallbackMelody(pitch: number, time: number, velocityGain: number, vibratoCents: number): void {
+  private scheduleFallbackMelody(
+    pitch: number,
+    time: number,
+    velocityGain: number,
+    vibratoCents: number,
+    options: MelodyScheduleOptions
+  ): void {
     const context = this.requireContext();
     const startTime = Math.max(context.currentTime, time);
     this.setMelodyGain(startTime, velocityGain);
@@ -302,7 +319,7 @@ export class AudioEngine {
       this.activeLeadInstrument = null;
     }
 
-    if (this.activeFallbackPitch === pitch && this.activeFallbackVoice) {
+    if (!options.retriggerSamePitch && this.activeFallbackPitch === pitch && this.activeFallbackVoice) {
       this.activeFallbackVoice.setVibrato?.(vibratoCents, startTime);
       return;
     }
